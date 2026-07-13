@@ -417,6 +417,189 @@ TEST(Status, TestForEachPayload) {
   }
 }
 
+std::string TestPayloadUrl(size_t i) { return absl::StrCat("url/", i); }
+
+TEST(Status, LargePayloadsSetGetErase) {
+  constexpr size_t kCount = 50;
+  absl::Status status(absl::StatusCode::kInternal, "fail");
+  PayloadsVec expected;
+  expected.reserve(kCount);
+
+  // Fill up to the index threshold, overwrite at size 8, then cross 8 -> 9.
+  for (size_t i = 0; i < 8; ++i) {
+    status.SetPayload(TestPayloadUrl(i), absl::Cord(absl::StrCat("init_", i)));
+  }
+  status.SetPayload(TestPayloadUrl(7), absl::Cord("payload_7"));
+  for (size_t i = 0; i < 7; ++i) {
+    status.SetPayload(TestPayloadUrl(i),
+                      absl::Cord(absl::StrCat("payload_", i)));
+  }
+  for (size_t i = 8; i < kCount; ++i) {
+    status.SetPayload(TestPayloadUrl(i),
+                      absl::Cord(absl::StrCat("payload_", i)));
+  }
+  for (size_t i = 0; i < kCount; ++i) {
+    expected.emplace_back(TestPayloadUrl(i),
+                          absl::Cord(absl::StrCat("payload_", i)));
+    EXPECT_THAT(status.GetPayload(TestPayloadUrl(i)),
+                Optional(Eq(absl::StrCat("payload_", i))));
+  }
+  EXPECT_FALSE(status.GetPayload("url/missing"));
+  EXPECT_THAT(AllVisitedPayloads(status), UnorderedElementsAreArray(expected));
+
+  // Overwrite existing entries in indexed mode.
+  for (size_t i = 0; i < kCount; i += 5) {
+    std::string val = absl::StrCat("updated_", i);
+    status.SetPayload(TestPayloadUrl(i), absl::Cord(val));
+    expected[i].second = absl::Cord(val);
+    EXPECT_THAT(status.GetPayload(TestPayloadUrl(i)), Optional(Eq(val)));
+  }
+
+  // Erase non-existent, then front (0), middle (25), last (49), and all even
+  // indices to exercise swap-and-pop (`idx != last`) and verify survivors.
+  EXPECT_FALSE(status.ErasePayload("url/missing"));
+  PayloadsVec surviving;
+  for (size_t i = 0; i < kCount; ++i) {
+    if (i == 0 || i == 25 || i == kCount - 1 || i % 2 == 0) {
+      EXPECT_TRUE(status.ErasePayload(TestPayloadUrl(i)));
+      EXPECT_FALSE(status.GetPayload(TestPayloadUrl(i)));
+      EXPECT_FALSE(status.ErasePayload(TestPayloadUrl(i)));
+    } else {
+      surviving.push_back(expected[i]);
+    }
+  }
+  for (const auto& [url, val] : surviving) {
+    EXPECT_THAT(status.GetPayload(url), Optional(Eq(val)));
+  }
+  EXPECT_THAT(AllVisitedPayloads(status), UnorderedElementsAreArray(surviving));
+
+  // Erase remaining entries down to empty.
+  for (const auto& [url, unused] : surviving) {
+    EXPECT_TRUE(status.ErasePayload(url));
+    EXPECT_FALSE(status.GetPayload(url));
+  }
+  EXPECT_EQ(status, absl::Status(absl::StatusCode::kInternal, "fail"));
+
+  // Re-insert after erasing down to empty.
+  for (size_t i = 0; i < 20; ++i) {
+    status.SetPayload(absl::StrCat("reinsert/", i),
+                      absl::Cord(absl::StrCat("v", i)));
+  }
+  for (size_t i = 0; i < 20; ++i) {
+    EXPECT_THAT(status.GetPayload(absl::StrCat("reinsert/", i)),
+                Optional(Eq(absl::StrCat("v", i))));
+  }
+
+  // Erasing all indexed payloads on an empty-message status re-inlines the rep.
+  absl::Status empty_msg(absl::StatusCode::kInternal, "");
+  for (size_t i = 0; i < 12; ++i) {
+    empty_msg.SetPayload(TestPayloadUrl(i), absl::Cord("v"));
+  }
+  for (size_t i = 0; i < 12; ++i) {
+    EXPECT_TRUE(empty_msg.ErasePayload(TestPayloadUrl(i)));
+  }
+  EXPECT_EQ(empty_msg, absl::InternalError(""));
+}
+
+TEST(Status, LargePayloadsCopyOnWrite) {
+  constexpr size_t kCount = 32;
+  absl::Status orig(absl::StatusCode::kInvalidArgument, "fail");
+  for (size_t i = 0; i < kCount; ++i) {
+    orig.SetPayload(TestPayloadUrl(i), absl::Cord(absl::StrCat("v", i)));
+  }
+
+  absl::Status copy = orig;
+  EXPECT_EQ(orig, copy);
+
+  copy.SetPayload(TestPayloadUrl(10), absl::Cord("modified"));
+  copy.SetPayload("url/added", absl::Cord("added"));
+  EXPECT_TRUE(copy.ErasePayload(TestPayloadUrl(0)));
+
+  EXPECT_NE(orig, copy);
+  EXPECT_THAT(orig.GetPayload(TestPayloadUrl(10)), Optional(Eq("v10")));
+  EXPECT_THAT(orig.GetPayload(TestPayloadUrl(0)), Optional(Eq("v0")));
+  EXPECT_FALSE(orig.GetPayload("url/added"));
+
+  EXPECT_THAT(copy.GetPayload(TestPayloadUrl(10)), Optional(Eq("modified")));
+  EXPECT_THAT(copy.GetPayload("url/added"), Optional(Eq("added")));
+  EXPECT_FALSE(copy.GetPayload(TestPayloadUrl(0)));
+  for (size_t i = 1; i < kCount; ++i) {
+    if (i == 10) continue;
+    EXPECT_THAT(copy.GetPayload(TestPayloadUrl(i)),
+                Optional(Eq(absl::StrCat("v", i))));
+  }
+
+  // Copy-on-write after growing past the threshold and erasing back to <= 8.
+  for (size_t i = 4; i < kCount; ++i) {
+    EXPECT_TRUE(orig.ErasePayload(TestPayloadUrl(i)));
+  }
+  absl::Status shrunk_copy = orig;
+  shrunk_copy.SetPayload(TestPayloadUrl(0), absl::Cord("shrunk_mod"));
+  EXPECT_THAT(orig.GetPayload(TestPayloadUrl(0)), Optional(Eq("v0")));
+  EXPECT_THAT(shrunk_copy.GetPayload(TestPayloadUrl(0)),
+              Optional(Eq("shrunk_mod")));
+  for (size_t i = 1; i < 4; ++i) {
+    EXPECT_THAT(shrunk_copy.GetPayload(TestPayloadUrl(i)),
+                Optional(Eq(absl::StrCat("v", i))));
+  }
+
+  // Copy-on-write after erasing a multi-payload status down to 1 payload.
+  for (size_t i = 1; i < 4; ++i) {
+    EXPECT_TRUE(orig.ErasePayload(TestPayloadUrl(i)));
+  }
+  absl::Status single_copy = orig;
+  single_copy.SetPayload(TestPayloadUrl(0), absl::Cord("single_mod"));
+  EXPECT_THAT(orig.GetPayload(TestPayloadUrl(0)), Optional(Eq("v0")));
+  EXPECT_THAT(single_copy.GetPayload(TestPayloadUrl(0)),
+              Optional(Eq("single_mod")));
+}
+
+TEST(Status, LargePayloadsEquality) {
+  constexpr size_t kCount = 32;
+  absl::Status s1(absl::StatusCode::kInternal, "fail");
+  absl::Status s2(absl::StatusCode::kInternal, "fail");
+  for (size_t i = 0; i < kCount; ++i) {
+    s1.SetPayload(TestPayloadUrl(i), absl::Cord(absl::StrCat("v", i)));
+    s2.SetPayload(TestPayloadUrl(kCount - 1 - i),
+                  absl::Cord(absl::StrCat("v", kCount - 1 - i)));
+  }
+  EXPECT_EQ(s1, s2);
+
+  // Differing value on one key.
+  absl::Status diff_val = s2;
+  diff_val.SetPayload(TestPayloadUrl(15), absl::Cord("other"));
+  EXPECT_NE(s1, diff_val);
+
+  // Differing key with same count.
+  absl::Status diff_key = s2;
+  EXPECT_TRUE(diff_key.ErasePayload(TestPayloadUrl(15)));
+  diff_key.SetPayload("url/other", absl::Cord("v15"));
+  EXPECT_NE(s1, diff_key);
+
+  // One extra payload.
+  absl::Status extra = s2;
+  extra.SetPayload("url/extra", absl::Cord("extra"));
+  EXPECT_NE(s1, extra);
+  EXPECT_NE(extra, s1);
+
+  // Compare an unindexed payload set (8 entries) with one that crossed the
+  // threshold and was erased back down to 8 entries.
+  absl::Status small_a(absl::StatusCode::kInternal, "fail");
+  absl::Status small_b(absl::StatusCode::kInternal, "fail");
+  for (size_t i = 0; i < 8; ++i) {
+    small_a.SetPayload(TestPayloadUrl(i), absl::Cord(absl::StrCat("v", i)));
+    small_b.SetPayload(TestPayloadUrl(i), absl::Cord(absl::StrCat("v", i)));
+  }
+  for (size_t i = 8; i < 20; ++i) {
+    small_b.SetPayload(TestPayloadUrl(i), absl::Cord(absl::StrCat("v", i)));
+  }
+  for (size_t i = 8; i < 20; ++i) {
+    EXPECT_TRUE(small_b.ErasePayload(TestPayloadUrl(i)));
+  }
+  EXPECT_EQ(small_a, small_b);
+  EXPECT_EQ(small_b, small_a);
+}
+
 TEST(Status, ToString) {
   absl::Status status(absl::StatusCode::kInternal, "fail");
   EXPECT_EQ("INTERNAL: fail", status.ToString());

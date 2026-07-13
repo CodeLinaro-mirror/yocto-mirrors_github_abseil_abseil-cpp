@@ -17,12 +17,14 @@
 // IWYU pragma: private, include "absl/status/status.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "absl/base/attributes.h"
@@ -67,9 +69,81 @@ class StatusPrivateAccessorForStatusBuilder;
 struct Payload {
   std::string type_url;
   absl::Cord payload;
+
+  Payload(std::string type_url_arg, absl::Cord payload_arg)
+      : type_url(std::move(type_url_arg)), payload(std::move(payload_arg)) {}
+  Payload(const Payload&) = default;
+  Payload& operator=(const Payload&) = default;
+  Payload(Payload&& other) noexcept
+      : type_url(std::move(other.type_url)),
+        payload(std::move(other.payload)) {}
+  Payload& operator=(Payload&& other) noexcept {
+    type_url = std::move(other.type_url);
+    payload = std::move(other.payload);
+    return *this;
+  }
 };
 
-using Payloads = absl::InlinedVector<Payload, 1>;
+class Payloads {
+ public:
+  Payloads(absl::string_view type_url, absl::Cord payload);
+  Payloads(const Payloads& other);
+  Payloads& operator=(const Payloads&) = delete;
+  Payloads(Payloads&&) = delete;
+  Payloads& operator=(Payloads&&) = delete;
+  ~Payloads();
+
+  size_t size() const {
+    if (const auto* multi = std::get_if<Multi>(&storage_)) {
+      return multi->payloads.size();
+    }
+    return 1;
+  }
+  bool HasIndex() const {
+    const auto* multi = std::get_if<Multi>(&storage_);
+    return multi != nullptr && multi->index != nullptr;
+  }
+  absl::Span<const Payload> span() const {
+    if (const auto* single = std::get_if<Payload>(&storage_)) {
+      return absl::MakeConstSpan(single, 1);
+    }
+    return std::get_if<Multi>(&storage_)->payloads;
+  }
+
+  const Payload* absl_nullable Find(absl::string_view type_url) const;
+  static void Set(std::unique_ptr<Payloads>& self, absl::string_view type_url,
+                  absl::Cord payload);
+  // Erases `type_url`, resetting `self` to nullptr when the last payload is
+  // removed so a `Payloads` instance is always non-empty.
+  static bool Erase(std::unique_ptr<Payloads>& self,
+                    absl::string_view type_url);
+
+ private:
+  struct Index;
+  struct Multi {
+    std::vector<Payload> payloads;
+    std::unique_ptr<Index> index;
+
+    Multi(std::vector<Payload> payloads_arg,
+          std::unique_ptr<Index> index_arg) noexcept;
+    Multi(const Multi&) = delete;
+    Multi& operator=(const Multi&) = delete;
+    Multi(Multi&&) = delete;
+    Multi& operator=(Multi&&) = delete;
+    ~Multi();
+  };
+
+  using Storage = std::variant<Payload, Multi>;
+  static Storage CopyStorage(const Storage& other);
+  ABSL_ATTRIBUTE_NOINLINE void TransitionToMulti(absl::string_view type_url,
+                                                 absl::Cord payload);
+  ABSL_ATTRIBUTE_NOINLINE static void BuildIndex(Multi& multi);
+
+  // Stores a single payload inline to match the 48-byte footprint of
+  // InlinedVector<Payload, 1>, keeping the common 1-payload case free of
+  // extra heap memory or size-class overhead.
+  Storage storage_;
+};
 
 template <typename T>
 using EnableIfString = std::enable_if_t<std::is_same_v<T, std::string>>;
