@@ -134,12 +134,12 @@ CpuType GetIntelCpuType() {
   int brand_id = cpu_info[1] & 0xff;
 
   // Process the extended family and model info if necessary
-  if (family == 0x0f) {
-    family += ext_family;
-  }
-
   if (family == 0x0f || family == 0x6) {
     model_num += (ext_model_num << 4);
+  }
+
+  if (family == 0x0f) {
+    family += ext_family;
   }
 
   switch (brand_id) {
@@ -175,6 +175,13 @@ CpuType GetIntelCpuType() {
               return CpuType::kIntelEmeraldrapids;
             case 0xad:  // Granite Rapids
               return CpuType::kIntelGraniterapids;
+            default:
+              return CpuType::kUnknown;
+          }
+        case 0x13:
+          switch (model_num) {
+            case 0x01:  // Diamond Rapids
+              return CpuType::kIntelDiamondrapids;
             default:
               return CpuType::kUnknown;
           }
