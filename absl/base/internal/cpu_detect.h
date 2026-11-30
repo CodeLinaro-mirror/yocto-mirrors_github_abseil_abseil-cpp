@@ -56,6 +56,9 @@ enum class CpuType {
   kArmNeoverseN4,
   kNvidiaGrace,
   kNvidiaVera,
+  kQualcommOryon,
+  kQualcommOryonV3,
+  kQualcommOryonV4,
 };
 
 // Returns the type of host CPU this code is running on.  Returns kUnknown if

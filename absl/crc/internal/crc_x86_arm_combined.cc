@@ -1259,6 +1259,11 @@ CRCImpl* TryNewCRC32AcceleratedX86ARMCombined() {
     case CpuType::kArmNeoverseV3:
       return new CRC32AcceleratedX86ARMCombinedMultipleStreams<
           1, 2, PclmulStreamType::NEON_PCLMUL_EOR3>();
+    case CpuType::kQualcommOryon:
+    case CpuType::kQualcommOryonV3:
+    case CpuType::kQualcommOryonV4:
+      return new CRC32AcceleratedX86ARMCombinedMultipleStreams<
+          3, 3, PclmulStreamType::NEON_PCLMUL_EOR3>();
 #if defined(__aarch64__)
     default:
       // Not all ARM processors support the needed instructions, so check here
