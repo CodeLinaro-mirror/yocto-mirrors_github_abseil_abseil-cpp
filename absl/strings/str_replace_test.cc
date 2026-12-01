@@ -14,6 +14,7 @@
 
 #include "absl/strings/str_replace.h"
 
+#include <cstddef>
 #include <list>
 #include <map>
 #include <string>
@@ -360,4 +361,97 @@ TEST(StrReplaceAll, Inplace) {
       &s);
   EXPECT_EQ(reps, 8);
   EXPECT_EQ(s, "pack my box with five dozen liquor jugs");
+}
+
+TEST(StrReplaceAll, LinearScaling) {
+  constexpr size_t kLargeSize = 1 << 20;  // 1 MiB
+  const std::string a_haystack(kLargeSize, 'a');
+  const std::string a_then_b = std::string(kLargeSize / 2 - 1, 'a') + "b";
+  const std::string b_then_a = "b" + std::string(kLargeSize / 2 - 1, 'a');
+
+  EXPECT_EQ(absl::StrReplaceAll(a_haystack, {{a_then_b, "X"}, {b_then_a, "Y"}}),
+            a_haystack);
+
+  // Period-2 Two-Way adversarial case: ("ab")^k + "cc" + ("ab")^k.
+  std::string ab_haystack;
+  ab_haystack.reserve(kLargeSize);
+  while (ab_haystack.size() < kLargeSize) {
+    ab_haystack.append("ab");
+  }
+  const absl::string_view ab_quarter =
+      absl::string_view(ab_haystack).substr(0, kLargeSize / 4);
+  const std::string ab_adversarial = absl::StrCat(ab_quarter, "cc", ab_quarter);
+  EXPECT_EQ(absl::StrReplaceAll(ab_haystack, {{ab_adversarial, "Z"}}),
+            ab_haystack);
+
+  // Multi-pattern overlapping case: short substitution ("ab" -> "x") repeatedly
+  // invalidates a long periodic substitution (("ba")^k -> "y").
+  std::string ba_long;
+  ba_long.reserve(kLargeSize / 2);
+  while (ba_long.size() < kLargeSize / 2) {
+    ba_long.append("ba");
+  }
+  std::string target = ab_haystack;
+  int count = absl::StrReplaceAll({{"ab", "x"}, {ba_long, "y"}}, &target);
+  EXPECT_EQ(count, static_cast<int>(kLargeSize / 2));
+  EXPECT_EQ(target, std::string(kLargeSize / 2, 'x'));
+
+  // Multi-pattern overlapping case where a long non-periodic substitution
+  // (p == 0) matches in every chunk and is overlapped by a short substitution.
+  std::string ba_np;
+  ba_np.reserve(65537);
+  for (int i = 0; i < 32768; ++i) {
+    ba_np.append("ba");
+  }
+  ba_np.push_back('c');
+  const std::string np_chunk = absl::StrCat("a", ba_np);
+  std::string np_target;
+  np_target.reserve(np_chunk.size() * 16);
+  for (int i = 0; i < 16; ++i) {
+    np_target.append(np_chunk);
+  }
+  count = absl::StrReplaceAll({{"ab", "x"}, {ba_np, "z"}}, &np_target);
+  EXPECT_EQ(count, 16 * 32768);
+  const std::string expected_np_chunk = std::string(32768, 'x') + "ac";
+  std::string expected_np;
+  expected_np.reserve(expected_np_chunk.size() * 16);
+  for (int i = 0; i < 16; ++i) {
+    expected_np.append(expected_np_chunk);
+  }
+  EXPECT_EQ(np_target, expected_np);
+}
+
+TEST(StrReplaceAll, LongPatternOverlapBranches) {
+  // 1. Non-periodic (`p == 0`) long pattern overlapped by a short match, with
+  // the next valid match right at `last + m / 2 + 1`.
+  const std::string p_np = std::string(49, 'a') + "bc" + std::string(49, 'a');
+  const std::string s1 = absl::StrCat("x", p_np, "bc", std::string(49, 'a'));
+  std::string out1 = s1;
+  EXPECT_EQ(absl::StrReplaceAll({{"xa", "X"}, {p_np, "Y"}}, &out1), 2);
+  EXPECT_EQ(out1, absl::StrCat("X", std::string(48, 'a'), "bcY"));
+
+  // 2. Periodic long pattern (`p == 3`) whose periodic continuation fails
+  // `std::memcmp`, with the next match right at `last + m - p + 2`.
+  std::string p_aba;
+  p_aba.reserve(81);
+  for (int i = 0; i < 27; ++i) {
+    p_aba.append("aba");
+  }
+  const std::string s2 = absl::StrCat("x", p_aba, p_aba.substr(1));
+  std::string out2 = s2;
+  EXPECT_EQ(absl::StrReplaceAll({{"xa", "X"}, {p_aba, "Y"}}, &out2), 2);
+  EXPECT_EQ(out2, absl::StrCat("X", p_aba.substr(1, 79), "Y"));
+
+  // 3. Replacement advancing `pos` past `last + m - p` so
+  // `FindNextAfterOverlap` searches freshly from `pos`.
+  std::string p_ba;
+  p_ba.reserve(80);
+  for (int i = 0; i < 40; ++i) {
+    p_ba.append("ba");
+  }
+  const std::string q_long = absl::StrCat("a", p_ba, std::string(19, 'q'));
+  const std::string s3 = absl::StrCat(q_long, "zzzzz", p_ba);
+  std::string out3 = s3;
+  EXPECT_EQ(absl::StrReplaceAll({{q_long, "Q"}, {p_ba, "P"}}, &out3), 2);
+  EXPECT_EQ(out3, "QzzzzzP");
 }

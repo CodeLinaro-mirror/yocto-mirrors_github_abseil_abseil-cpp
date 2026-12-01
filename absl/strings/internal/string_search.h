@@ -24,9 +24,15 @@ namespace absl {
 ABSL_NAMESPACE_BEGIN
 namespace strings_internal {
 
+// Returns the smallest period `p` of `needle` (`needle[i] == needle[i + p]` for
+// all valid `i`) if `p <= needle.size() / 2`, or 0 otherwise. Runs in
+// O(needle.size()) time and O(1) space.
+size_t ComputeShortPeriod(absl::string_view needle) noexcept;
+
 // Worst-case O(N + M) substring search for `needle.size() >= 2` and
-// `haystack.size() > needle.size()`. Defined in `match.cc` so case-sensitive
-// and case-insensitive search share the internal BMH/Two-Way implementation.
+// `haystack.size() > needle.size()`. Both `ComputeShortPeriod` and
+// `FindSubstringImpl` are defined in `match.cc` so case-sensitive and
+// case-insensitive search share the internal BMH/Two-Way implementation.
 size_t FindSubstringImpl(absl::string_view haystack,
                          absl::string_view needle) noexcept;
 
