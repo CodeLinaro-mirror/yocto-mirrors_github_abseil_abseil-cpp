@@ -29,6 +29,7 @@
 
 #include <wchar.h>
 
+#include <array>
 #include <cstddef>
 #include <ios>
 #include <memory>
@@ -40,9 +41,9 @@
 
 #include "absl/base/attributes.h"
 #include "absl/base/config.h"
-#include "absl/base/internal/errno_saver.h"
 #include "absl/base/log_severity.h"
 #include "absl/base/nullability.h"
+#include "absl/container/inlined_vector.h"
 #include "absl/log/internal/nullguard.h"
 #include "absl/log/internal/structured_proto.h"
 #include "absl/log/log_entry.h"
@@ -304,7 +305,54 @@ class LogMessage {
   void SetFailQuietly();
 
  private:
-  struct LogMessageData;  // Opaque type containing message state
+  struct LogMessageData final {
+    LogMessageData(absl::string_view file, int line, absl::LogSeverity severity,
+                   absl::Time timestamp, int saved_errno_in);
+    LogMessageData(const LogMessageData&) = delete;
+    LogMessageData& operator=(const LogMessageData&) = delete;
+
+    // `encoded_remaining()` is the suffix of `encoded_buf` that has not been
+    // filled yet.  If a datum to be encoded does not fit into
+    // `encoded_remaining()` and cannot be truncated to fit, the size of
+    // `encoded_remaining()` will be zeroed to prevent encoding of any further
+    // data.  Note that in this case its `data()` pointer will not point past
+    // the end of `encoded_buf`.
+    // The first use of `encoded_remaining()` is our chance to record metadata
+    // after any modifications (e.g. by `AtLocation()`) but before any data have
+    // been recorded.  We want to record metadata before data so that data are
+    // preferentially truncated if we run out of buffer.
+    absl::Span<char>& encoded_remaining();
+
+    void InitializeEncodingAndFormat();
+    void FinalizeEncodingAndFormat();
+
+    // `LogEntry` sent to `LogSink`s; contains metadata.
+    absl::LogEntry entry;
+
+    int saved_errno;
+
+    // true => this was first fatal msg
+    bool first_fatal;
+    // true => all failures should be quiet
+    bool fail_quietly;
+    // true => PLOG was requested
+    bool is_perror;
+
+    // Extra `LogSink`s to log to, in addition to `global_sinks`.
+    absl::InlinedVector<absl::LogSink* absl_nonnull, 16> extra_sinks;
+    // If true, log to `extra_sinks` but not to `global_sinks` or hardcoded
+    // non-sink targets (e.g. stderr, log files).
+    bool extra_sinks_only;
+
+    std::ostream manipulated;  // ostream with IO manipulators applied
+
+    // A `logging.proto.Event` proto message is built into `encoded_buf`.
+    std::array<char, kLogMessageBufferSize> encoded_buf;
+    absl::Span<char> encoded_remaining_actual_do_not_use_directly;
+
+    // A formatted string message is built in `string_buf`.
+    std::array<char, kLogMessageBufferSize> string_buf;
+  };
   friend class AsLiteralImpl;
   friend class StringifySink;
   template <StructuredStringType str_type>
@@ -378,11 +426,6 @@ class LogMessage {
 
   // Checks `FLAGS_log_backtrace_at` and appends a backtrace if appropriate.
   void LogBacktraceIfNeeded();
-
-  // This should be the first data member so that its initializer captures errno
-  // before any other initializers alter it (e.g. with calls to new) and so that
-  // no other destructors run afterward an alter it (e.g. with calls to delete).
-  absl::base_internal::ErrnoSaver errno_saver_;
 
   // We keep the data in a separate struct so that each instance of `LogMessage`
   // uses less stack space.
