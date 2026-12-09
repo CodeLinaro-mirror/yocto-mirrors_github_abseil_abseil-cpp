@@ -785,6 +785,12 @@ TEST(Util, SizeToCapacitySmallValues) {
     EXPECT_EQ(SizeToCapacity(7), 15);
     EXPECT_EQ(SizeToCapacity(57), 127);
   }
+  EXPECT_EQ(SizeToCapacity(113), 127);
+  EXPECT_EQ(SizeToCapacity(114), 255);
+  EXPECT_EQ(SizeToCapacity(226), 255);
+  EXPECT_EQ(SizeToCapacity(227), 511);
+  EXPECT_EQ(SizeToCapacity(452), 511);
+  EXPECT_EQ(SizeToCapacity(453), 1023);
 }
 
 TEST(Util, CapacityToGrowthSmallValues) {
@@ -800,7 +806,12 @@ TEST(Util, CapacityToGrowthSmallValues) {
     EXPECT_EQ(CapacityToGrowth(7), 6);
     EXPECT_EQ(CapacityToGrowth(63), 56);
   }
-  EXPECT_EQ(CapacityToGrowth(127), 112);
+  EXPECT_EQ(CapacityToGrowth(79), 70);
+  EXPECT_EQ(CapacityToGrowth(127), 113);
+  EXPECT_EQ(CapacityToGrowth(255), 226);
+  EXPECT_EQ(CapacityToGrowth(511), 452);
+  EXPECT_EQ(CapacityToGrowth(655), 579);
+  EXPECT_EQ(CapacityToGrowth(1023), 904);
 }
 
 TEST(Table, ReserveGroupWidthCapacity) {
@@ -892,18 +903,18 @@ TEST(Util, probe_seq) {
   std::vector<size_t> offsets(8);
   offsets[0] = seq.offset();
   std::generate_n(offsets.begin() + 1, 7, gen);
-  EXPECT_THAT(offsets, ElementsAre(0, 16, 48, 96, 32, 112, 80, 64));
+  EXPECT_THAT(offsets, ElementsAre(0, 112, 80, 32, 96, 16, 48, 64));
 
-  // Non-power-of-two capacity (`num_positions = 80 = 5 * 16`): triangular
-  // steps until step reaches `num_positions - 16` (`= -16 mod num_positions`),
-  // then reverse-linear fallback visits every group within
-  // `2 * (num_positions / Width)`.
+  // Non-power-of-two capacity (`num_positions = 80 = 5 * 16`): backward
+  // triangular steps (-16, -32, -48, -64) until step reaches
+  // `num_positions - 16` (`-64 ≡ +16 mod num_positions`), then forward-linear
+  // fallback visits every group within `2 * (num_positions / Width)`.
   const ProbeCapacity non_pow2(79);
   seq = probe_seq<16>(non_pow2, /*offset=*/40);
   std::vector<size_t> np2_offsets(9);
   np2_offsets[0] = seq.offset();
   std::generate_n(np2_offsets.begin() + 1, 8, gen);
-  EXPECT_THAT(np2_offsets, ElementsAre(40, 56, 8, 56, 40, 24, 8, 72, 56));
+  EXPECT_THAT(np2_offsets, ElementsAre(40, 24, 72, 24, 40, 56, 72, 8, 24));
   EXPECT_EQ(seq.index(), 8 * 16);
 }
 

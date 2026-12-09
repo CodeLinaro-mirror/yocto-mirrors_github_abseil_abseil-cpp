@@ -155,11 +155,12 @@
 // To `insert`, we compose `unchecked_insert` with `find`. We compute `h(x)` and
 // perform a `find` to see if it's already present; if it is, we're done. If
 // it's not, we may decide the table is getting overcrowded (i.e. the load
-// factor is greater than 7/8 for big tables; tables smaller than one probing
-// group use a max load factor of 1); in this case, we allocate a bigger array,
-// `unchecked_insert` each element of the table into the new array (we know that
-// no insertion here will insert an already-present value), and discard the old
-// backing array. At this point, we may `unchecked_insert` the value `x`.
+// factor is greater than 113/128 for big tables; tables smaller than one
+// probing group use a max load factor of 1); in this case, we allocate a bigger
+// array, `unchecked_insert` each element of the table into the new array (we
+// know that no insertion here will insert an already-present value), and
+// discard the old backing array. At this point, we may `unchecked_insert` the
+// value `x`.
 //
 // Below, `unchecked_insert` is partly implemented by `prepare_insert`, which
 // presents a viable, initialized slot pointee to the caller.
@@ -447,27 +448,32 @@ constexpr bool is_single_group(size_t capacity) {
 }
 
 // General notes on capacity/growth methods below:
-// - We use 7/8th as maximum load factor for large tables. For 16-wide groups,
-//   that gives an average of two empty slots per group.
+// - We use 113/128 (~88.28%) as maximum load factor for large tables (enabled
+//   by backward triangular probing, which avoids colliding with LowestBitSet()
+//   spillover at the right edge of full groups).
 // - For `capacity < Group::kWidth / 2`, growth == capacity. In this case,
 //   `2 * capacity + 1 < Group::kWidth`, so the cloned control bytes always
 //   contain at least one dummy `kEmpty` byte inside any group load and we
 //   never need a real empty slot.
 // - For `Group::kWidth / 2 <= capacity <= kMaxCapacityForLoadFactorOne`, we
 //   leave one empty slot.
-// - For `capacity > kMaxCapacityForLoadFactorOne`, growth is 7/8*capacity.
+// - For `capacity > kMaxCapacityForLoadFactorOne`, `n = capacity + 1` is a
+//   multiple of `Group::kWidth` (at least 8), so `n - (n >> 3) + (n >> 7)`
+//   equals `floor(n * 113 / 128)` exactly and is strictly increasing across
+//   the transition from `kMaxCapacityForLoadFactorOne`.
 constexpr inline size_t kMaxCapacityForLoadFactorOne = Group::kWidth * 4 - 1;
 
 // Given `capacity`, applies the load factor; i.e., it returns the maximum
 // number of values we should put into the table before a resizing rehash.
 constexpr size_t CapacityToGrowth(size_t capacity) {
   ABSL_SWISSTABLE_ASSERT(IsValidCapacity(capacity));
-  // `capacity*7/8`
   if (capacity <= kMaxCapacityForLoadFactorOne) {
     // For small capacities we leave at most one empty slot.
     return capacity - (capacity >= Group::kWidth / 2);
   }
-  return capacity - capacity / 8;
+  // `(capacity + 1) * 113 / 128` (exact for all valid multi-group capacities).
+  const size_t n = capacity + 1;
+  return n - (n >> 3) + (n >> 7);
 }
 
 // TODO(b/187512498): Remove `SizeToCapacity` once `ReservedSizeToCapacity` and
@@ -490,12 +496,11 @@ constexpr size_t SizeToCapacity(size_t size) {
   if (size < kMaxCapacityForLoadFactorOne) {
     return (~size_t{}) >> leading_zeros;
   }
-  constexpr size_t kLast3Bits = size_t{7} << (sizeof(size_t) * 8 - 3);
-  // max_size_for_next_capacity = max_load_factor * next_capacity
-  //                            = (7/8) * (~size_t{} >> leading_zeros)
-  //                            = (7/8*~size_t{}) >> leading_zeros
-  //                            = kLast3Bits >> leading_zeros
-  size_t max_size_for_next_capacity = kLast3Bits >> leading_zeros;
+  constexpr size_t kMaxLoadFactorBits = size_t{113} << (sizeof(size_t) * 8 - 7);
+  // For `next_capacity = (~size_t{}) >> leading_zeros` (`2^k - 1`, `k >= 6`),
+  // `kMaxLoadFactorBits >> leading_zeros` equals
+  // `floor(2^k * 113 / 128) == CapacityToGrowth(next_capacity)` exactly.
+  size_t max_size_for_next_capacity = kMaxLoadFactorBits >> leading_zeros;
   // Decrease shift if size is too big for the minimum capacity.
   leading_zeros -= static_cast<int>(size > max_size_for_next_capacity);
   return (~size_t{}) >> leading_zeros;
@@ -503,18 +508,20 @@ constexpr size_t SizeToCapacity(size_t size) {
 
 // Given the `size` a table is reserved for, returns the target capacity.
 // Single-group tables never probe, so they use the exact minimum capacity.
-// Larger tables target a slightly-below-max load factor (~16/19 ~= 84.2% with 1
-// slot of headroom, aligned up to a valid multi-group capacity and capped at
+// Larger tables target a slightly-below-max load factor (~128/151 ~= 84.8% with
+// 1 slot of headroom, aligned up to a valid multi-group capacity and capped at
 // `SizeToCapacity(size)`) to keep probing short and avoid immediate growth on
 // slight reservation overshoot.
 constexpr size_t ReservedSizeToCapacity(size_t size) {
   if (size < Group::kWidth - 1) return size + (size >= Group::kWidth / 2);
   const size_t pow2_cap = SizeToCapacity(size);
-  // 19/16 = 1 + 1/8 + 1/16 > 8/7, so this avoids runtime division while always
-  // satisfying `CapacityToGrowth(cap) >= size`.
+  // 151/128 = 1 + 1/8 + 1/16 - 1/128 > 128/113, so this avoids runtime
+  // division while always satisfying `CapacityToGrowth(cap) >= size` with
+  // ~3.5 percentage points of headroom below the 113/128 max load factor.
   const size_t target_size = size + 1;
-  const size_t target_cap =
-      AlignCapacityUp(target_size + (target_size >> 3) + (target_size >> 4));
+  const size_t target_cap = AlignCapacityUp(
+      target_size + (target_size >> 3) + (target_size >> 4) -
+      (target_size >> 7));
   if (target_cap >= pow2_cap) return pow2_cap;
   return target_cap;
 }
@@ -2049,6 +2056,18 @@ inline size_t WrapOnce(size_t pos, size_t num_positions) {
 #endif
 }
 
+// Returns `(pos - step) % num_positions` for `pos < num_positions` and
+// `step < num_positions`.
+inline size_t WrapOnceSub(size_t pos, size_t step, size_t num_positions) {
+  ABSL_SWISSTABLE_ASSERT(pos < num_positions && step < num_positions);
+#if ABSL_HAVE_BUILTIN(__builtin_sub_overflow)
+  size_t diff;
+  return __builtin_sub_overflow(pos, step, &diff) ? diff + num_positions : diff;
+#else
+  return pos >= step ? pos - step : pos + num_positions - step;
+#endif
+}
+
 // Encapsulates capacity-dependent probe indexing operations: initial probe
 // offset, modular wrap, and probe distance.
 class ProbeCapacity {
@@ -2070,6 +2089,11 @@ class ProbeCapacity {
   // Wraps `pos < 2 * num_positions` into `[0, num_positions)`.
   size_t Wrap(size_t pos) const { return WrapOnce(pos, num_positions_); }
 
+  // Returns `(pos - step) % num_positions` for `pos, step < num_positions`.
+  size_t WrapSub(size_t pos, size_t step) const {
+    return WrapOnceSub(pos, step, num_positions_);
+  }
+
   // Returns `(pos - from) % num_positions` for `pos, from < num_positions`.
   size_t Distance(size_t from, size_t pos) const {
     ABSL_SWISSTABLE_ASSERT(from < num_positions_ && pos < num_positions_);
@@ -2082,14 +2106,17 @@ class ProbeCapacity {
 
 // The state for a probe sequence:
 //   p(0) := H1ToOffset(h1)
-//   p(i) := (p(i - 1) + step(i)) mod num_positions
+//   p(i) := (p(i - 1) - step(i)) mod num_positions
 // where step(i) = min(i * Width, num_positions - Width). While
-// i * Width < num_positions, this is standard triangular probing (which visits
-// every group for power-of-two num_positions). Once step reaches
-// num_positions - Width (congruent to -Width mod num_positions), it falls back
-// to reverse linear probing so non-power-of-two num_positions (always a
-// multiple of Width) visits every group in at most
-// 2 * num_positions / Width steps.
+// i * Width < num_positions, this is backward triangular probing
+// (-Width, -2*Width, -3*Width, ...), which visits every group for power-of-two
+// num_positions. Probing backward keeps the second group adjacent on the left
+// for cache locality while avoiding the right edge of full groups where
+// `LowestBitSet()` inserts spillover keys, shortening probe sequences and
+// allowing a higher max load factor. Once step reaches num_positions - Width
+// (congruent to +Width mod num_positions), it falls back to forward linear
+// probing so non-power-of-two num_positions (always a multiple of Width) visits
+// every group in at most 2 * num_positions / Width steps.
 template <size_t Width>
 class probe_seq {
  public:
@@ -2108,10 +2135,10 @@ class probe_seq {
     ABSL_SWISSTABLE_ASSERT((capacity_.num_positions() & (Width - 1)) == 0);
     ABSL_SWISSTABLE_ASSERT(index_ < 2 * capacity_.num_positions() &&
                            "full table!");
-    offset_ = capacity_.Wrap(offset_ + step_);
+    offset_ = capacity_.WrapSub(offset_, step_);
     const size_t next_step = step_ + Width;
     // In bad probing cases, step_ reaches `num_positions - Width` and then
-    // stops increasing. At that point, we do reverse linear probing.
+    // stops increasing. At that point, we do forward linear probing.
     if (next_step < capacity_.num_positions()) step_ = next_step;
     index_ += Width;
   }
