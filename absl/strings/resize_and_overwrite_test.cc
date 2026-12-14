@@ -20,6 +20,7 @@
 
 #include "gtest/gtest.h"
 #include "absl/base/dynamic_annotations.h"
+#include "absl/base/macros.h"
 #include "absl/log/absl_check.h"
 
 namespace {
@@ -150,5 +151,28 @@ INSTANTIATE_TEST_SUITE_P(StringResizeAndOverwriteTestSuite,
                              {10, 15, 0},
                          }));
 // clang-format on
+
+bool IsHardened() {
+  bool hardened = false;
+  ABSL_HARDENING_ASSERT([&hardened]() {
+    hardened = true;
+    return true;
+  }());
+  return hardened;
+}
+
+TEST(StringResizeAndOverwriteDeathTest, OutOfBoundsReturn) {
+  if (!IsHardened()) {
+    GTEST_SKIP() << "Skipping test without hardening.";
+  }
+  std::string s;
+  EXPECT_DEATH_IF_SUPPORTED(
+      absl::StringResizeAndOverwrite(s, 5, [](char*, size_t) { return -1; }),
+      "");
+  EXPECT_DEATH_IF_SUPPORTED(
+      absl::StringResizeAndOverwrite(s, 5,
+                                     [](char*, size_t) { return size_t{6}; }),
+      "");
+}
 
 }  // namespace
