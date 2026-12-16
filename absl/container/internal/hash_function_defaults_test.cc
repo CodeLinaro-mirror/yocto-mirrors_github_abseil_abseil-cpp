@@ -27,7 +27,6 @@
 
 #include "gtest/gtest.h"
 #include "absl/base/config.h"
-#include "absl/base/port.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/hash/hash.h"
