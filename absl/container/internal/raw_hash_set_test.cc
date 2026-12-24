@@ -1098,7 +1098,7 @@ TEST(HashtableDataTest, CommonFieldsSizeCarryAndBorrow) {
   // Exercise `IncrementSizeAndOverwriteEmptyAsFull` carries without corrupting
   // adjacent inline fields.
   common->set_size_to_zero();
-  common->generate_new_seed(/*has_infoz=*/true);
+  common->generate_new_seed();
   common->set_has_infoz();
   const size_t initial_growth_left = CapacityToGrowth(1023);
   common->InitGrowthLeftNoDeleted(initial_growth_left, 1023);
@@ -1182,9 +1182,6 @@ TEST(HashtableDataTest, HashtableInlineDataMetadata) {
     seeds.insert(data.seed().seed() >> kSeedShift);
   }
   EXPECT_EQ(seeds.size(), size_t{1} << HashtableInlineData::kSeedBitCount);
-
-  data.set_sampled_seed();
-  EXPECT_TRUE(data.is_sampled_seed());
 
   // Infoz
   EXPECT_FALSE(data.has_infoz());
