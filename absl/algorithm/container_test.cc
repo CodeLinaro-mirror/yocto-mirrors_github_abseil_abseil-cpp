@@ -1244,6 +1244,13 @@ TEST(MutatingTest, TransformToContainer) {
   EXPECT_THAT(actual, ElementsAre(2, 4, 6, 4, 5));
 }
 
+TEST(MutatingTest, TransformToSpanRvalue) {
+  const std::vector<int> input = {1, 2, 3};
+  std::vector<int> actual = {0, 0, 0, 4, 5};
+  absl::c_transform(input, absl::MakeSpan(actual), [](int x) { return x * 2; });
+  EXPECT_THAT(actual, ElementsAre(2, 4, 6, 4, 5));
+}
+
 TEST(MutatingTest, BinaryTransformToContainer) {
   {
     const std::vector<int> input1 = {1, 2, 3};
@@ -1266,6 +1273,14 @@ TEST(MutatingTest, BinaryTransformToContainer) {
     absl::c_transform(input1, input2, actual, std::plus<int>());
     EXPECT_THAT(actual, ElementsAre(11, 22, 0, 4, 5));
   }
+}
+
+TEST(MutatingTest, BinaryTransformToSpanRvalue) {
+  const std::vector<int> input1 = {1, 2, 3};
+  const std::vector<int> input2 = {10, 20, 30};
+  std::vector<int> actual = {0, 0, 0, 4, 5};
+  absl::c_transform(input1, input2, absl::MakeSpan(actual), std::plus<int>());
+  EXPECT_THAT(actual, ElementsAre(11, 22, 33, 4, 5));
 }
 
 TEST(MutatingTest, TransformToDifferentContainerType) {
@@ -3029,6 +3044,21 @@ TEST(CanTransformTest, AmbiguousTypeFailsToCompile) {
                 "Ambiguous types should not compile!");
   static_assert(!CanTransformBinary<Vec, Vec, AmbiguousType&, Plus>::value,
                 "Ambiguous types should not compile!");
+}
+
+TEST(CanTransformTest, TransformToRValue) {
+  using Vec = std::vector<int>;
+  using Span = absl::Span<int>;
+  using Negate = std::negate<int>;
+  using Plus = std::plus<int>;
+  static_assert(CanTransformUnary<Vec, Span, Negate>::value,
+                "Should be able to transform to rvalue Span");
+  static_assert(!CanTransformUnary<Vec, Vec, Negate>::value,
+                "Should not be able to transform to rvalue vector");
+  static_assert(CanTransformBinary<Vec, Vec, Span, Plus>::value,
+                "Should be able to binary transform to rvalue Span");
+  static_assert(!CanTransformBinary<Vec, Vec, Vec, Plus>::value,
+                "Should not be able to binary transform to rvalue vector");
 }
 
 template <typename C, typename T, typename = void>
