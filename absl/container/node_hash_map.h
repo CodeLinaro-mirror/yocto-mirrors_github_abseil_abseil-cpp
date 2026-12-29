@@ -456,13 +456,11 @@ class ABSL_ATTRIBUTE_OWNER node_hash_map
 
   // node_hash_map::rehash(count)
   //
-  // Rehashes the `node_hash_map`, setting the number of slots to be at least
-  // the passed value. If the new number of slots increases the load factor more
-  // than the current maximum load factor
-  // (`count` < `size()` / `max_load_factor()`), then the new number of slots
-  // will be at least `size()` / `max_load_factor()`.
+  // For `count > 0`, behaves identically to `reserve(count)` (ensuring the
+  // `node_hash_map` can accommodate at least `count` total elements without
+  // another rehash, which also ensures `bucket_count() >= count`).
   //
-  // To force a rehash, pass rehash(0).
+  // To force a rehash and shrink capacity to fit `size()`, pass `rehash(0)`.
   using Base::rehash;
 
   // node_hash_map::reserve(count)

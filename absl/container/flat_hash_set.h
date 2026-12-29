@@ -403,13 +403,11 @@ class ABSL_ATTRIBUTE_OWNER flat_hash_set
 
   // flat_hash_set::rehash(count)
   //
-  // Rehashes the `flat_hash_set`, setting the number of slots to be at least
-  // the passed value. If the new number of slots increases the load factor more
-  // than the current maximum load factor
-  // (`count` < `size()` / `max_load_factor()`), then the new number of slots
-  // will be at least `size()` / `max_load_factor()`.
+  // For `count > 0`, behaves identically to `reserve(count)` (ensuring the
+  // `flat_hash_set` can accommodate at least `count` total elements without
+  // another rehash, which also ensures `bucket_count() >= count`).
   //
-  // To force a rehash, pass rehash(0).
+  // To force a rehash and shrink capacity to fit `size()`, pass `rehash(0)`.
   //
   // NOTE: unlike behavior in `std::unordered_set`, references are also
   // invalidated upon a `rehash()`.
